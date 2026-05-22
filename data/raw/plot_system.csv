@@ -1,0 +1,61 @@
+﻿plot,system,planting_type,tank_number,system_planting_tank
+1,closed,clumped,2,CC2
+2,closed,dispersed,3,CD3
+3,closed,dispersed,1,CD1
+4,closed,clumped,2,CC2
+5,flow through,clumped,1,FC1
+6,flow through,clumped,3,FC3
+7,closed,clumped,3,CC3
+8,closed,dispersed,1,CD1
+9,flow through,clumped,1,FC1
+10,closed,clumped,1,CC1
+11,closed,dispersed,2,CD2
+12,flow through,dispersed,1,FD1
+13,flow through,clumped,2,FC2
+14,flow through,dispersed,2,FD2
+15,closed,dispersed,1,CD1
+16,closed,dispersed,3,CD3
+17,closed,clumped,3,CC3
+18,closed,dispersed,2,CD2
+19,flow through,dispersed,3,FD3
+20,flow through,clumped,2,FC2
+21,closed,dispersed,2,CD2
+22,closed,clumped,2,CC2
+23,closed,dispersed,3,CD3
+24,flow through,clumped,1,FC1
+25,flow through,dispersed,1,FD1
+26,flow through,dispersed,2,FD2
+27,flow through,clumped,2,FC2
+28,flow through,dispersed,3,FD3
+29,closed,dispersed,3,CD3
+30,flow through,dispersed,3,FD3
+31,closed,clumped,3,CC3
+32,closed,clumped,1,CC1
+33,closed,clumped,1,CC1
+34,flow through,dispersed,1,FD1
+35,flow through,clumped,2,FC2
+36,closed,clumped,2,CC2
+37,flow through,dispersed,2,FD2
+38,closed,clumped,1,CC1
+39,flow through,dispersed,2,FD2
+40,flow through,dispersed,3,FD3
+41,closed,clumped,1,CC1
+42,flow through,dispersed,3,FD3
+43,closed,dispersed,2,CD2
+44,flow through,clumped,3,FC3
+45,flow through,clumped,1,FC1
+46,closed,dispersed,3,CD3
+47,flow through,clumped,2,FC2
+48,closed,clumped,3,CC3
+49,closed,dispersed,2,CD2
+50,closed,dispersed,1,CD1
+51,flow through,clumped,3,FC3
+52,flow through,dispersed,1,FD1
+53,closed,dispersed,1,CD1
+54,flow through,dispersed,1,FD1
+55,flow through,clumped,1,FC1
+56,flow through,clumped,3,FC3
+57,closed,clumped,3,CC3
+58,flow through,dispersed,2,FD2
+59,closed,clumped,2,CC2
+60,flow through,clumped,3,FC3

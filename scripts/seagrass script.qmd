@@ -32,34 +32,37 @@ plot_layout <- read.csv(here::here("data", "raw", "plot_system.csv"))
 ```
 
 ```{r reformat raw data}
+# assigning tank numbers 5-7 as 1-3 
+num <- c("5"="1","6"="2","7"="3")
 
 # reformat data
-lab_wq$date <- as.Date(lab_wq$date, format = "%m/%d/%Y") # reformat date from char to date format
-num <- c("5"="1","6"="2","7"="3") # replacing tank numbers 5-7 as 1-3
-lab_wq$tank <- str_replace(lab_wq$tank, "[567]", ~ num[.x])
-lab_wq$tank_number <-str_sub(lab_wq$tank, -1, -1) # create new column with just the tank numbers
-lab_wq <- tail(lab_wq, -12) # remove dates before 6/17 since those were one of tests of wq
+lab_wq <- lab_wq %>% 
+  # reformat date from char to date format
+  mutate(date = as.Date(date, format = "%m/%d/%Y")) %>%  
+  # remove dates before 6/17 since those were one of tests of wq
+  dplyr::filter(date > as.Date("2025-06-16")) %>% 
+   # create new column with just the tank numbers but KEEP ORIGINAL TANK INTACT
+  mutate(tank_number = str_sub(str_replace(tank, "[567]", ~ num[.x]), -1, -1))
+
 
 plot_layout$tank <-paste0(ifelse(plot_layout$system == "closed", "C", "B"), plot_layout$tank_number) # create column with tank type and number together based on the tanks in lab 8 (refering to the wq tank_number)
 
-field_data <- left_join(field_data, plot_layout, by = "plot") # merge field data and plot layout into one file
-
-field_data$date <- as.Date(field_data$date, format = "%m/%d/%Y") # reformat date from char to date format
-
-########### might change this one ########### 
-field_data <- field_data %>%
+field_data <- left_join(field_data, plot_layout, by = "plot") %>%  # merge field data and plot layout into one file
+  mutate(date = as.Date(field_data$date, format = "%m/%d/%Y")) %>%  # reformat date from char to date format
   mutate(pa = paste0(ifelse(field_data$shoot_count == "0", "absent",
                             "present"))) %>% # add presence absence column
   mutate(system_planting = paste0(system, sep = "_", planting_type)) %>% # add system and planting type combo column
   group_by(plot) %>%
-  mutate(days = as.integer(date - min(date))) # create days since initial planting column
-
-field_data <- field_data %>% 
-  dplyr::filter(date != as.Date("2026-02-14")) # remove Feb 14th date
+  mutate(days = as.integer(date - min(date))) %>% # create days since initial planting column
+  dplyr::filter(date != as.Date("2026-02-14")) %>%  # remove Feb 14th date
+  mutate(planting_type = as.factor(planting_type),
+         system = as.factor(system),
+         plot = as.factor(plot))
 
 # color scheme and shapes for plots
 system_colors   <- c("closed" = "#08306B", "flow through" = "#9ECAE6")
 planting_shapes <- c("clumped" = 16, "dispersed" = 17)  # 16 = circle, 17 = triangle
+
 ```
 
 ```{r lab water quality graphs}
@@ -265,58 +268,86 @@ plot_density <- ggplot(density_summary, aes(x = date, y = mean_density, color = 
 
 
 plot_density 
-plot_density <- ggsave("plot_density.png", plot = density_plot2, path = here::here("figures/final"))
+# ggsave("plot_density.png", plot = density_plot2, path = here::here("figures/final"))
 
 ```
 
-```{r glmm}
+Suggesting count model over binomial model, after rethinking: The issue is that we're not tracking 100 independent seed outcomes through time. We're repeatedly counting the same population of established shoots. A binomial model treats each sampling date as a new set of 100 seed fates, which isn't what the data represent. The response variable is really shoot abundance, so a count model makes more sense.
 
-# data: df with columns tank, treatment, planting, germinated
-glmm_field <- field_data %>%
-  mutate(
-    planting_type = as.factor(planting_type),
-    system = as.factor(system),
-    tank = as.factor(tank_number),
-    plot = as.factor(plot)
-  )
+```{r check data for model}
+# use last data point (this is currently in April)
+field_end <- field_data %>% 
+  dplyr::filter(days == max(field_data$days))
 
-mod1 <- glmmTMB(cbind(shoot_count, 100 - shoot_count) ~ system * planting_type * days + (1 | tank_number/plot), family = binomial, data = glmm_field)
+# always check it out
+ggplot(field_end,
+       aes(shoot_count)) +
+  geom_histogram() # we got some right skewwww!
 
-summary(mod1)
-
-sim_res <- simulateResiduals(fittedModel = mod1)
-plot(sim_res)
-testDispersion(sim_res) # non-significant
-testZeroInflation(sim_res) # significant
-
-mod2 <- glmmTMB(
-  cbind(shoot_count, 100 - shoot_count) ~ system * planting_type * days + (1 | tank_number/plot),
-  ziformula = ~ system + planting_type,   # predictors of being a structural zero
-  data   = glmm_field,
-  family = binomial   # or binomial()
-)
-
-summary(mod2)
-
-sim_res2 <- simulateResiduals(fittedModel = mod2)
-plot(sim_res2)
-testDispersion(sim_res2) # nonsignificant
-testZeroInflation(sim_res2) # nonsignificant
-
-###################### snapshot of a timepoint ############################
-glmm_april <- glmm_field %>% 
-  dplyr::filter(date == as.Date("2026-04-17"))
-
-april <- glmmTMB(cbind(shoot_count, 100 - shoot_count) ~ system * planting_type + (1 | plot), family = binomial, data = glmm_april)
-
-summary(april) # non-significant data for snapshot
-
-april_res <- simulateResiduals(fittedModel = april)
-plot(april_res)
-testDispersion(april_res) # nonsignificant
-testZeroInflation(april_res) # nonsignificant
+mean(field_end$shoot_count)
+var(field_end$shoot_count) # var >>> mean so leaning negative binomial
 
 ```
+
+```{r fit nb model}
+# Negative binomial model
+m_nb <- glmmTMB(shoot_count ~ system * planting_type + (1|tank),
+                family = nbinom2,
+                data = field_end)
+
+
+res_nb <- simulateResiduals(m_nb)
+plot(res_nb)
+
+testDispersion(res_nb)
+testZeroInflation(res_nb)
+testUniformity(res_nb)
+
+summary(m_nb)
+
+emmeans(m_nb, ~ system)
+emmeans(m_nb, ~ planting_type)
+emmeans(m_nb, ~ system * planting_type)
+
+```
+No interaction so let's test and compare simple additive model:
+
+```{r}
+m_nb_add <- glmmTMB(shoot_count ~ system + planting_type + (1|tank),
+                    family = nbinom2,
+                    data = field_end)
+
+AIC(m_nb, m_nb_add)
+anova(m_nb_add, m_nb)
+
+# No evidence for interaction - drop it and lets interpret the additive model instead. 
+```
+
+```{r}
+# Estimated means (shoots per plot)
+emm_sys   <- emmeans(m_nb_add, ~ system, type = "response")
+emm_plant <- emmeans(m_nb_add, ~ planting_type, type = "response")
+
+emm_sys
+emm_plant
+
+# Effect sizes and 95% CIs
+pairs(emm_sys)
+pairs(emm_plant)
+
+# Percent difference: clumped vs dispersed
+plant_df <- as.data.frame(emm_plant)
+
+100 * diff(plant_df$response) / plant_df$response[plant_df$planting_type == "dispersed"]
+
+as.data.frame(emm_sys)
+as.data.frame(emm_plant)
+```
+
+
+
+Ignored everything below since said it was old - CL
+
 
 ```{r old data - obsolete but keeping for now}
 

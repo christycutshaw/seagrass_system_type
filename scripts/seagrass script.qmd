@@ -41,21 +41,21 @@ lab_wq <- lab_wq %>%
   mutate(date = as.Date(date, format = "%m/%d/%Y")) %>%  
   # remove dates before 6/17 since those were one of tests of wq
   dplyr::filter(date > as.Date("2025-06-16")) %>% 
-   # create new column with just the tank numbers but KEEP ORIGINAL TANK INTACT
+  # create new column with just the tank numbers but KEEP ORIGINAL TANK INTACT
   mutate(tank_number = str_sub(str_replace(tank, "[567]", ~ num[.x]), -1, -1))
 
+ # create column with tank type and number together based on the tanks in lab 8 (refering to the wq tank_number)
+plot_layout$tank <-paste0(ifelse(plot_layout$system == "closed", "C", "B"), plot_layout$tank_number)
 
-plot_layout$tank <-paste0(ifelse(plot_layout$system == "closed", "C", "B"), plot_layout$tank_number) # create column with tank type and number together based on the tanks in lab 8 (refering to the wq tank_number)
-
-field_data <- left_join(field_data, plot_layout, by = "plot") %>%  # merge field data and plot layout into one file
+field_data <- field_data %>% 
+  left_join(plot_layout, by = "plot") %>%  # merge field data and plot layout into one file
   mutate(date = as.Date(field_data$date, format = "%m/%d/%Y")) %>%  # reformat date from char to date format
-  mutate(pa = paste0(ifelse(field_data$shoot_count == "0", "absent",
-                            "present"))) %>% # add presence absence column
+  mutate(pa = paste0(ifelse(field_data$shoot_count == "0", "absent","present"))) %>% # add presence absence column
   mutate(system_planting = paste0(system, sep = "_", planting_type)) %>% # add system and planting type combo column
   group_by(plot) %>%
   mutate(days = as.integer(date - min(date))) %>% # create days since initial planting column
   dplyr::filter(date != as.Date("2026-02-14")) %>%  # remove Feb 14th date
-  mutate(planting_type = as.factor(planting_type),
+  mutate(planting_type = as.factor(planting_type), # convert to factor
          system = as.factor(system),
          plot = as.factor(plot))
 
@@ -80,7 +80,7 @@ wq_long <- lab_wq1 %>%
     names_to  = "parameter",
     values_to = "value"
   ) %>%
-  drop_na
+  drop_na 
 
 # summarise mean and SE by date × system × parameter 
 wq_summary <- wq_long %>%
@@ -93,24 +93,32 @@ wq_summary <- wq_long %>%
     .groups = "drop"
   ) %>%
   mutate(across(c(mean, sd, se), ~ round(.x, 2))) %>% # round for readability
-  mutate_all(~ifelse(is.nan(.), NA, .))
+  mutate_all(~ifelse(is.nan(.), NA, .)) %>% 
+  mutate(date = as.Date(date, format = "%m/%d/%Y"), # reformat as date
+         system = factor(system, levels = c("closed", "flow through")),
+         parameter = factor(parameter, 
+                            levels = c("ammonia_ppm", "nitrate_ppm", "nitrite_ppm", 
+                                       "ph", "salinity_psu", "temperature_c"))) %>% 
+  # Reformat for labels
+  mutate(system = str_to_sentence(system)) %>% 
+  mutate(parameter = str_to_sentence(parameter) %>% 
+           str_replace_all("_", " ") %>% 
+           str_replace_all("ppm", "(ppm)") %>% 
+           str_replace_all("Ph", "pH") %>% 
+           str_replace_all("psu", "(psu)") %>% 
+           str_replace_all(" c", " (C)"))
 
-wq_summary$date <- as.Date(wq_summary$date, format = "%m/%d/%Y") # reformat as date
-
-wq_summary$system <- factor(wq_summary$system, levels = c("closed", "flow through"))
-wq_summary$parameter <- factor(wq_summary$parameter, levels = c("ammonia_ppm", "nitrate_ppm", "nitrite_ppm", "ph", "salinity_psu", "temperature_c"))
-
-all_wq <- ggplot(wq_summary, aes(x = date, y = mean, color = system, group = system)) +
+all_wq <- ggplot(wq_summary, 
+                 aes(x = date, y = mean, color = system, group = system)) +
   geom_line() +
   geom_point() +
   geom_errorbar(aes(ymin = mean - se, ymax = mean + se), width = 0.15) +
   facet_wrap(~ parameter, scales = "free_y") +
   theme_bw() +
   labs(
-    x = "Date",
+    x = NULL, 
     y = "WQ Parameter Values",
-    color = "Tank system",
-    title = "Water Quality Metrics by Tank System Type"
+    color = "Tank system"
   ) +
   theme(
     axis.text.x = element_text(angle = 45, hjust = 1),
@@ -121,8 +129,15 @@ all_wq
 
 ggsave("all_wq.png", plot = all_wq, path = here::here("figures")) # save plot to figures folder
 
-
-ggplot(wq_long) + 
+# Alternate plot
+ggplot(wq_long %>% 
+         mutate(system = str_to_sentence(system)) %>% 
+         mutate(parameter = str_to_sentence(parameter) %>% 
+                  str_replace_all("_", " ") %>% 
+                  str_replace_all("ppm", "(ppm)") %>% 
+                  str_replace_all("Ph", "pH") %>% 
+                  str_replace_all("psu", "(psu)") %>% 
+                  str_replace_all(" c", " (C)"))) + 
   geom_smooth(aes(x = date, y = value, color = system, fill = system, group = system)) +
   facet_wrap(~parameter, scales = "free_y") +
   labs(x = NULL, y = NULL, color = "Tank system", fill = "Tank system") +
@@ -310,6 +325,7 @@ emmeans(m_nb, ~ planting_type)
 emmeans(m_nb, ~ system * planting_type)
 
 ```
+
 No interaction so let's test and compare simple additive model:
 
 ```{r}
@@ -321,6 +337,10 @@ AIC(m_nb, m_nb_add)
 anova(m_nb_add, m_nb)
 
 # No evidence for interaction - drop it and lets interpret the additive model instead. 
+
+
+summary(m_nb_add)
+
 ```
 
 ```{r}
@@ -337,11 +357,12 @@ pairs(emm_plant)
 
 # Percent difference: clumped vs dispersed
 plant_df <- as.data.frame(emm_plant)
+sys_df <- as.data.frame(emm_sys)
 
 100 * diff(plant_df$response) / plant_df$response[plant_df$planting_type == "dispersed"]
+100 * diff(sys_df$response) / sys_df$response[sys_df$system == "closed"]
 
-as.data.frame(emm_sys)
-as.data.frame(emm_plant)
+
 ```
 
 

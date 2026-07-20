@@ -207,6 +207,26 @@ contrast(emm, method = "revpairwise")  %>%
 
 ```
 
+
+```{r viability stats}
+
+# only 6 observations so will estimate effect sizes 
+seed_viability$prop_viable <- seed_viability$viable/100
+
+# super simple model that tests whether the average viability is different between closed/open
+m <- lm(prop_viable ~ system_type, data = seed_viability)
+
+# use that model to calculate the means for each treatment and CIs
+emm <- emmeans(m, ~ system_type)
+emm
+
+# calculate the contrast between the two (differ by 1 percentage point)
+contrast(emm, method = "revpairwise")  %>% 
+  confint()
+
+```
+
+
 ```{r shoot_growth}
 
 # summarize/average shoot growth by date and system_planting type
@@ -363,6 +383,7 @@ sys_df <- as.data.frame(emm_sys)
 
 ```
 
+<<<<<<< HEAD
 ```{r midpoint}
 # use mid data point (this is currently in Janurary)
 field_mid <- field_data %>% 
@@ -457,6 +478,12 @@ plot(res_zi)
 ```
 
 Ignored everything below since said it was old - CL
+
+=======
+
+
+Ignored everything below since said it was old - CL
+
 
 ```{r old data - obsolete but keeping for now}
 

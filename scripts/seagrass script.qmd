@@ -22,6 +22,7 @@ library(conflicted)
 library(tidyverse)
 library(readxl) # reads in excel sheets
 library(glmmTMB)
+library(emmeans)
 library(DHARMa)
 
 # read in data sheets
@@ -32,34 +33,37 @@ plot_layout <- read.csv(here::here("data", "raw", "plot_system.csv"))
 ```
 
 ```{r reformat raw data}
+# assigning tank numbers 5-7 as 1-3 
+num <- c("5"="1","6"="2","7"="3")
 
 # reformat data
-lab_wq$date <- as.Date(lab_wq$date, format = "%m/%d/%Y") # reformat date from char to date format
-num <- c("5"="1","6"="2","7"="3") # replacing tank numbers 5-7 as 1-3
-lab_wq$tank <- str_replace(lab_wq$tank, "[567]", ~ num[.x])
-lab_wq$tank_number <-str_sub(lab_wq$tank, -1, -1) # create new column with just the tank numbers
-lab_wq <- tail(lab_wq, -12) # remove dates before 6/17 since those were one of tests of wq
+lab_wq <- lab_wq %>% 
+  # reformat date from char to date format
+  mutate(date = as.Date(date, format = "%m/%d/%Y")) %>%  
+  # remove dates before 6/17 since those were one of tests of wq
+  dplyr::filter(date > as.Date("2025-06-16")) %>% 
+  # create new column with just the tank numbers but KEEP ORIGINAL TANK INTACT
+  mutate(tank_number = str_sub(str_replace(tank, "[567]", ~ num[.x]), -1, -1))
 
-plot_layout$tank <-paste0(ifelse(plot_layout$system == "closed", "C", "B"), plot_layout$tank_number) # create column with tank type and number together based on the tanks in lab 8 (refering to the wq tank_number)
-
-field_data <- left_join(field_data, plot_layout, by = "plot") # merge field data and plot layout into one file
-
-field_data$date <- as.Date(field_data$date, format = "%m/%d/%Y") # reformat date from char to date format
-
-########### might change this one ########### 
-field_data <- field_data %>%
-  mutate(pa = paste0(ifelse(field_data$shoot_count == "0", "absent",
-                            "present"))) %>% # add presence absence column
-  mutate(system_planting = paste0(system, sep = "_", planting_type)) %>% # add system and planting type combo column
-  group_by(plot) %>%
-  mutate(days = as.integer(date - min(date))) # create days since initial planting column
+ # create column with tank type and number together based on the tanks in lab 8 (refering to the wq tank_number)
+plot_layout$tank <-paste0(ifelse(plot_layout$system == "closed", "C", "B"), plot_layout$tank_number)
 
 field_data <- field_data %>% 
-  dplyr::filter(date != as.Date("2026-02-14")) # remove Feb 14th date
+  left_join(plot_layout, by = "plot") %>%  # merge field data and plot layout into one file
+  mutate(date = as.Date(field_data$date, format = "%m/%d/%Y")) %>%  # reformat date from char to date format
+  mutate(pa = paste0(ifelse(field_data$shoot_count == "0", "absent","present"))) %>% # add presence absence column
+  mutate(system_planting = paste0(system, sep = "_", planting_type)) %>% # add system and planting type combo column
+  group_by(plot) %>%
+  mutate(days = as.integer(date - min(date))) %>% # create days since initial planting column
+  dplyr::filter(date != as.Date("2026-02-14")) %>%  # remove Feb 14th date
+  mutate(planting_type = as.factor(planting_type), # convert to factor
+         system = as.factor(system),
+         plot = as.factor(plot))
 
 # color scheme and shapes for plots
 system_colors   <- c("closed" = "#08306B", "flow through" = "#9ECAE6")
 planting_shapes <- c("clumped" = 16, "dispersed" = 17)  # 16 = circle, 17 = triangle
+
 ```
 
 ```{r lab water quality graphs}
@@ -77,7 +81,7 @@ wq_long <- lab_wq1 %>%
     names_to  = "parameter",
     values_to = "value"
   ) %>%
-  drop_na
+  drop_na 
 
 # summarise mean and SE by date × system × parameter 
 wq_summary <- wq_long %>%
@@ -90,24 +94,32 @@ wq_summary <- wq_long %>%
     .groups = "drop"
   ) %>%
   mutate(across(c(mean, sd, se), ~ round(.x, 2))) %>% # round for readability
-  mutate_all(~ifelse(is.nan(.), NA, .))
+  mutate_all(~ifelse(is.nan(.), NA, .)) %>% 
+  mutate(date = as.Date(date, format = "%m/%d/%Y"), # reformat as date
+         system = factor(system, levels = c("closed", "flow through")),
+         parameter = factor(parameter, 
+                            levels = c("ammonia_ppm", "nitrate_ppm", "nitrite_ppm", 
+                                       "ph", "salinity_psu", "temperature_c"))) %>% 
+  # Reformat for labels
+  mutate(system = str_to_sentence(system)) %>% 
+  mutate(parameter = str_to_sentence(parameter) %>% 
+           str_replace_all("_", " ") %>% 
+           str_replace_all("ppm", "(ppm)") %>% 
+           str_replace_all("Ph", "pH") %>% 
+           str_replace_all("psu", "(psu)") %>% 
+           str_replace_all(" c", " (C)"))
 
-wq_summary$date <- as.Date(wq_summary$date, format = "%m/%d/%Y") # reformat as date
-
-wq_summary$system <- factor(wq_summary$system, levels = c("closed", "flow through"))
-wq_summary$parameter <- factor(wq_summary$parameter, levels = c("ammonia_ppm", "nitrate_ppm", "nitrite_ppm", "ph", "salinity_psu", "temperature_c"))
-
-all_wq <- ggplot(wq_summary, aes(x = date, y = mean, color = system, group = system)) +
+all_wq <- ggplot(wq_summary, 
+                 aes(x = date, y = mean, color = system, group = system)) +
   geom_line() +
   geom_point() +
   geom_errorbar(aes(ymin = mean - se, ymax = mean + se), width = 0.15) +
   facet_wrap(~ parameter, scales = "free_y") +
   theme_bw() +
   labs(
-    x = "Date",
+    x = NULL, 
     y = "WQ Parameter Values",
-    color = "Tank system",
-    title = "Water Quality Metrics by Tank System Type"
+    color = "Tank system"
   ) +
   theme(
     axis.text.x = element_text(angle = 45, hjust = 1),
@@ -118,6 +130,19 @@ all_wq
 
 ggsave("all_wq.png", plot = all_wq, path = here::here("figures")) # save plot to figures folder
 
+# Alternate plot
+ggplot(wq_long %>% 
+         mutate(system = str_to_sentence(system)) %>% 
+         mutate(parameter = str_to_sentence(parameter) %>% 
+                  str_replace_all("_", " ") %>% 
+                  str_replace_all("ppm", "(ppm)") %>% 
+                  str_replace_all("Ph", "pH") %>% 
+                  str_replace_all("psu", "(psu)") %>% 
+                  str_replace_all(" c", " (C)"))) + 
+  geom_smooth(aes(x = date, y = value, color = system, fill = system, group = system)) +
+  facet_wrap(~parameter, scales = "free_y") +
+  labs(x = NULL, y = NULL, color = "Tank system", fill = "Tank system") +
+  theme_minimal() 
 
 ```
 
@@ -126,32 +151,59 @@ ggsave("all_wq.png", plot = all_wq, path = here::here("figures")) # save plot to
 seed_viability <- data.frame(
   system_type = c("flow_through", "flow_through", "flow_through", "closed", "closed", "closed"),
   viable   = c(93, 88, 84, 91, 87, 90),
-  tank_number   = c(1, 2, 3)
+  tank_number   = c(1, 2, 3),
+  tank_id = c(1, 2, 3, 4, 5, 6)
 )
 
-seed_viability$nonviable <- 100 - seed_viability$viable
+seed_viability <- seed_viability %>% 
+  mutate(nonviable = 100 - viable,
+         prop_viable = viable/100, 
+         system_label = if_else(system_type == "flow_through", "Flow through", "Closed"))
 
-viability_box <- ggplot(seed_viability, aes(system_type, viable, fill=system_type)) +
-  stat_boxplot(geom = "errorbar", width = 0.15) +
-  geom_boxplot() +
+viability_box <- ggplot(seed_viability, aes(system_label, viable, fill=system_label)) +
+  stat_boxplot(geom = "errorbar", width = 0.15, show.legend = F) +
+  geom_boxplot(show.legend = F) +
   scale_fill_brewer(palette = "forestgreen") +
-  stat_summary(fun.y = mean, geom = "point", size = 1) +
+  stat_summary(fun.y = mean, geom = "point", size = 1, show.legend = F) +
   labs(
-    x = "System Type",
-    y = "Viability Percentage"
-  )
+    x = NULL,
+    y = "Seed viability (%)",
+    color = NULL, fill = NULL) + 
+  theme_minimal()
 
 viability_box
-viability_box <- ggsave("viability_box.png", plot = viability_box, path = here::here("figures/final"))
+ggsave(file.path("figures", "final", "viability_box.png"), plot = viability_box, width = 4, height = 4)
 
-# generalized linear mixed model of viability of seeds by system type
-viability_glm <- glmmTMB(cbind(viable, nonviable) ~ system_type + (1 | tank_number), family = binomial, data = seed_viability)
+# since you have only 3 points for each, a boxplot actually probably isnt the best -
+# could use dotplot instead:
 
-summary(viability_glm)
+ggplot(seed_viability,
+       aes(system_label, viable, fill = system_label)) +
+  geom_jitter(width = 0.05, size = 3, show.legend = F) +
+  stat_summary(fun = mean, geom = "point",
+               shape = 23, size = 4, fill = "white", show.legend = F) +
+  scale_y_continuous(limits = c(80, 95), expand = c(0,0)) +
+  labs(x = NULL, y = "Seed viability (%)") + theme_classic()
 
-# check model fitness
-sim_res <- simulateResiduals(fittedModel = viability_glm)
-plot(sim_res)
+ggsave(file.path("figures", "final", "viability_dot.png"), width = 4, height = 4)
+
+```
+
+```{r viability stats}
+
+# only 6 observations so will estimate effect sizes 
+seed_viability$prop_viable <- seed_viability$viable/100
+
+# super simple model that tests whether the average viability is different between closed/open
+m <- lm(prop_viable ~ system_type, data = seed_viability)
+
+# use that model to calculate the means for each treatment and CIs
+emm <- emmeans(m, ~ system_type)
+emm
+
+# calculate the contrast between the two (differ by 1 percentage point)
+contrast(emm, method = "revpairwise")  %>% 
+  confint()
 
 ```
 
@@ -173,21 +225,22 @@ height_summary <- field_data %>%
     sd_shoot_cm  = sd(shoot_cm),
     se_shoot_cm  = sd(shoot_cm) / sqrt(n()),
     .groups = "drop"
-  )
-
-height_summary <- height_summary %>%
-      separate(system_planting, into = c("system", "planting"), sep = "_") # separate system_planting type into two distinct columns
+  ) %>%
+  separate(system_planting, into = c("system", "planting"), sep = "_") %>%  # separate system_planting type into two distinct columns
+  mutate(system = str_to_sentence(system),
+         planting = str_to_sentence(planting))
 
 # plot shoot growth by closed vs open panels
 height_plot <- ggplot(height_summary, aes(x = date, y = avg_shoot_cm, color = planting)) +
   geom_line() +
   geom_point() +
   geom_errorbar(aes(ymin = avg_shoot_cm - se_shoot_cm, ymax = avg_shoot_cm + se_shoot_cm), width = 2) +
+  scale_y_continuous(limits = c(0, 12), expand = c(0,0))+
   facet_wrap(~system) +
   labs(
-    x = "Date",
-    y = "average shoot height (cm)",
-    color = "Plot Type"
+    x = NULL,
+    y = "Average shoot height (cm)",
+    color = NULL
   ) +
   theme_minimal()
 
@@ -198,7 +251,8 @@ height_plot <- ggsave("height_plot.png", plot = height_plot, path = here::here("
 
 ```{r density}
 
-field_data$density <- field_data$shoot_count/0.25 # find shoot density of each plot 
+field_data$density <- field_data$shoot_count/0.0625 # find shoot density of each plot 
+
 # summarize density over time and treatment
 density_summary <- field_data %>%
   group_by(date, system_planting) %>%
@@ -208,78 +262,201 @@ density_summary <- field_data %>%
     se_shoot_cm  = sd(density) / sqrt(n()),
     n = n(),
     .groups = "drop"
-  )
-
-density_summary <- density_summary %>%
-      separate(system_planting, into = c("system", "planting"), sep = "_") # separate system_planting type into two distinct columns
-
+  ) %>%
+  separate(system_planting, into = c("system", "planting"), sep = "_") %>%  # separate system_planting type into two distinct columns
+  mutate(system = str_to_sentence(system),
+         planting = str_to_sentence(planting))
 
 plot_density <- ggplot(density_summary, aes(x = date, y = mean_density, color = planting)) +
   geom_line() +
   geom_point() +
   geom_errorbar(aes(ymin = mean_density - se_shoot_cm, ymax = mean_density + se_shoot_cm), width = 2) +
   facet_wrap(~system) +
+  scale_y_continuous(limits = c(0, 275), expand = c(0,0)) +
   labs(
-    x = "Date",
-    y = "average shoot density 1m2",
-    color = "Plot Type"
+    x = NULL,
+    y = "Average shoot density (shoots per m2)",
+    color = NULL
   ) +
   theme_minimal()
 
 
 plot_density 
-plot_density <- ggsave("plot_density.png", plot = density_plot2, path = here::here("figures/final"))
+# ggsave("plot_density.png", plot = density_plot2, path = here::here("figures/final"))
 
 ```
 
-```{r glmm}
+Suggesting count model over binomial model, after rethinking: The issue is that we're not tracking 100 independent seed outcomes through time. We're repeatedly counting the same population of established shoots. A binomial model treats each sampling date as a new set of 100 seed fates, which isn't what the data represent. The response variable is really shoot abundance, so a count model makes more sense.
 
-# data: df with columns tank, treatment, planting, germinated
-glmm_field <- field_data %>%
-  mutate(
-    planting_type = as.factor(planting_type),
-    system = as.factor(system),
-    tank = as.factor(tank_number),
-    plot = as.factor(plot)
-  )
+```{r check data for model}
+# use last data point (this is currently in April)
+field_end <- field_data %>% 
+  dplyr::filter(days == max(field_data$days))
 
-mod1 <- glmmTMB(cbind(shoot_count, 100 - shoot_count) ~ system * planting_type * days + (1 | tank_number/plot), family = binomial, data = glmm_field)
+# always check it out
+ggplot(field_end,
+       aes(shoot_count)) +
+  geom_histogram() # we got some right skewwww!
 
-summary(mod1)
-
-sim_res <- simulateResiduals(fittedModel = mod1)
-plot(sim_res)
-testDispersion(sim_res) # non-significant
-testZeroInflation(sim_res) # significant
-
-mod2 <- glmmTMB(
-  cbind(shoot_count, 100 - shoot_count) ~ system * planting_type * days + (1 | tank_number/plot),
-  ziformula = ~ system + planting_type,   # predictors of being a structural zero
-  data   = glmm_field,
-  family = binomial   # or binomial()
-)
-
-summary(mod2)
-
-sim_res2 <- simulateResiduals(fittedModel = mod2)
-plot(sim_res2)
-testDispersion(sim_res2) # nonsignificant
-testZeroInflation(sim_res2) # nonsignificant
-
-###################### snapshot of a timepoint ############################
-glmm_april <- glmm_field %>% 
-  dplyr::filter(date == as.Date("2026-04-17"))
-
-april <- glmmTMB(cbind(shoot_count, 100 - shoot_count) ~ system * planting_type + (1 | plot), family = binomial, data = glmm_april)
-
-summary(april) # non-significant data for snapshot
-
-april_res <- simulateResiduals(fittedModel = april)
-plot(april_res)
-testDispersion(april_res) # nonsignificant
-testZeroInflation(april_res) # nonsignificant
+mean(field_end$shoot_count)
+var(field_end$shoot_count) # var >>> mean so leaning negative binomial
 
 ```
+
+```{r fit nb model}
+# Negative binomial model
+m_nb <- glmmTMB(shoot_count ~ system * planting_type + (1|tank),
+                family = nbinom2,
+                data = field_end)
+
+res_nb <- simulateResiduals(m_nb)
+plot(res_nb)
+
+testDispersion(res_nb)
+testZeroInflation(res_nb)
+testUniformity(res_nb)
+
+summary(m_nb)
+
+emmeans(m_nb, ~ system)
+emmeans(m_nb, ~ planting_type)
+emmeans(m_nb, ~ system * planting_type)
+
+```
+
+No interaction so let's test and compare simple additive model:
+
+```{r}
+m_nb_add <- glmmTMB(shoot_count ~ system + planting_type + (1|tank),
+                    family = nbinom2,
+                    data = field_end)
+
+AIC(m_nb, m_nb_add)
+anova(m_nb_add, m_nb)
+
+# No evidence for interaction - drop it and lets interpret the additive model instead. 
+
+
+summary(m_nb_add)
+
+```
+
+```{r}
+# Estimated means (shoots per plot)
+emm_sys   <- emmeans(m_nb_add, ~ system, type = "response")
+emm_plant <- emmeans(m_nb_add, ~ planting_type, type = "response")
+
+emm_sys
+emm_plant
+
+# Effect sizes and 95% CIs
+pairs(emm_sys)
+pairs(emm_plant)
+
+# Percent difference: clumped vs dispersed
+plant_df <- as.data.frame(emm_plant)
+sys_df <- as.data.frame(emm_sys)
+
+100 * diff(plant_df$response) / plant_df$response[plant_df$planting_type == "dispersed"]
+100 * diff(sys_df$response) / sys_df$response[sys_df$system == "closed"]
+
+
+```
+
+```{r midpoint}
+# use mid data point (this is currently in Janurary)
+field_mid <- field_data %>% 
+  dplyr::filter(days == 86)
+
+# always check it out
+ggplot(field_mid, aes(shoot_count)) +
+  geom_histogram() # we got some right skewwww!
+
+mean(field_mid$shoot_count)
+var(field_mid$shoot_count) # var >>> mean so leaning negative binomial
+
+m_nb1 <- glmmTMB(shoot_count ~ system * planting_type + (1|tank),
+                family = nbinom2,
+                data = field_mid)
+
+res_nb1 <- simulateResiduals(m_nb1)
+plot(res_nb1)
+
+testDispersion(res_nb1)
+testZeroInflation(res_nb1)
+testUniformity(res_nb1)
+
+summary(m_nb1) #significance with planting type p=0.044
+
+emmeans(m_nb1, ~ system)
+emmeans(m_nb1, ~ planting_type)
+emmeans(m_nb1, ~ system * planting_type)
+
+#############################################
+ggplot(field_data, aes(shoot_count)) + geom_histogram() #right skewness
+
+mean(field_data$shoot_count)
+var(field_data$shoot_count) # var >>> mean so negative bionomial
+
+m_nb1 <- glmmTMB(shoot_count ~ system * planting_type * days + (1 | tank),
+                 family = nbinom2(),
+                 data = field_data)
+
+res_nb1 <- simulateResiduals(m_nb1)
+plot(res_nb1)
+
+testDispersion(res_nb1)
+testZeroInflation(res_nb1) # significant
+testUniformity(res_nb1)
+
+# run zero-inflation model
+m_zi <- glmmTMB(shoot_count~ system * planting_type * days + (1 | tank),
+                ziformula = ~ days,
+                family = nbinom2(),
+                data = field_data)
+
+res_zi <- simulateResiduals(m_zi)
+plot(res_zi)
+
+testDispersion(res_zi)
+testZeroInflation(res_zi) # significant
+testUniformity(res_nb1)
+
+summary(m_nb1)
+
+emmeans(m_nb1, ~ system)
+emmeans(m_nb1, ~ planting_type)
+emmeans(m_nb1, ~ system * planting_type)
+```
+
+```{r}
+ggplot(field_data, aes(shoot_height)) + geom_histogram() #right skewness
+
+mean(field_data$shoot_count)
+var(field_data$shoot_count) # var >>> mean so negative bionomial
+
+m_nb1 <- glmmTMB(shoot_count ~ system * planting_type * days + (1 | tank),
+                 family = nbinom2(),
+                 data = field_data)
+
+res_nb1 <- simulateResiduals(m_nb1)
+plot(res_nb1)
+
+testDispersion(res_nb1)
+testZeroInflation(res_nb1) # significant
+testUniformity(res_nb1)
+
+# run zero-inflation model
+m_zi <- glmmTMB(shoot_count~ system * planting_type * days + (1 | tank),
+                ziformula = ~ days,
+                family = nbinom2(),
+                data = field_data)
+
+res_zi <- simulateResiduals(m_zi)
+plot(res_zi)
+```
+
+Ignored everything below since said it was old - CL
 
 ```{r old data - obsolete but keeping for now}
 

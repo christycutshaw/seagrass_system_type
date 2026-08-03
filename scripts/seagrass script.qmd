@@ -7,11 +7,14 @@ author: Christy Cutshaw
 
 ## Quarto
 
-Quarto enables you to weave together content and executable code into a finished document. To learn more about Quarto see <https://quarto.org>.
+Quarto enables you to weave together content and executable code into a
+finished document. To learn more about Quarto see <https://quarto.org>.
 
 ## Running Code
 
-When you click the **Render** button a document will be generated that includes both content and the output of embedded code. You can embed code like this:
+When you click the **Render** button a document will be generated that
+includes both content and the output of embedded code. You can embed
+code like this:
 
 ```{r package and library loading, and reading in data include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
@@ -53,11 +56,16 @@ field_data <- field_data %>%
   mutate(pa = paste0(ifelse(field_data$shoot_count == "0", "absent","present"))) %>% # add presence absence column
   mutate(system_planting = paste0(system, sep = "_", planting_type)) %>% # add system and planting type combo column
   group_by(plot) %>%
-  mutate(days = as.integer(date - min(date))) %>% # create days since initial planting column
+  mutate(days = as.integer(date - as.Date("2025-10-09"))) %>% # create days since initial planting column
   dplyr::filter(date != as.Date("2026-02-14")) %>%  # remove Feb 14th date
+   # fix data entry error
+  mutate(shoot2_cm = if_else(date == as.Date("2026-01-30") & plot == 31, 12.3, shoot2_cm)) %>% 
   mutate(planting_type = as.factor(planting_type), # convert to factor
          system = as.factor(system),
-         plot = as.factor(plot))
+         plot = as.factor(plot),
+         mean_height_cm = rowMeans(pick(shoot1_cm:shoot5_cm), na.rm = TRUE),
+         mean_height_cm = ifelse(is.nan(mean_height_cm), NA, mean_height_cm))  
+ 
 
 # color scheme and shapes for plots
 system_colors   <- c("closed" = "#08306B", "flow through" = "#9ECAE6")
@@ -145,7 +153,7 @@ ggplot(wq_long %>%
 
 ```
 
-```{r viability boxplot}
+```{r viability-boxplot}
 
 seed_viability <- data.frame(
   system_type = c("flow_through", "flow_through", "flow_through", "closed", "closed", "closed"),
@@ -163,6 +171,7 @@ viability_box <- ggplot(seed_viability, aes(system_label, viable, fill=system_la
   stat_boxplot(geom = "errorbar", width = 0.15, show.legend = F) +
   geom_boxplot(show.legend = F) +
   scale_fill_brewer(palette = "forestgreen") +
+  scale_y_continuous(limits = c(0,100), expand = c(0,0)) + 
   stat_summary(fun.y = mean, geom = "point", size = 1, show.legend = F) +
   labs(
     x = NULL,
@@ -181,15 +190,14 @@ ggplot(seed_viability,
   geom_jitter(width = 0.05, size = 3, show.legend = F) +
   stat_summary(fun = mean, geom = "point",
                shape = 23, size = 4, fill = "white", show.legend = F) +
-  scale_y_continuous(limits = c(80, 95), expand = c(0,0)) +
+  scale_y_continuous(limits = c(0, 100), expand = c(0,0)) +
   labs(x = NULL, y = "Seed viability (%)") + theme_classic()
 
 ggsave(file.path("figures", "final", "viability_dot.png"), width = 4, height = 4)
 
 ```
 
-
-```{r viability stats}
+```{r viability-stats}
 
 # only 6 observations so will estimate effect sizes 
 seed_viability$prop_viable <- seed_viability$viable/100
@@ -205,10 +213,10 @@ emm
 contrast(emm, method = "revpairwise")  %>% 
   confint()
 
+anova(m)
 ```
 
-
-```{r shoot_growth}
+```{r shoot-growth}
 
 # summarize/average shoot growth by date and system_planting type
 height_summary <- field_data %>%
@@ -250,7 +258,7 @@ height_plot <- ggsave("height_plot.png", plot = height_plot, path = here::here("
 
 ```
 
-```{r density}
+```{r density-plot}
 
 field_data$density <- field_data$shoot_count/0.0625 # find shoot density of each plot 
 
@@ -287,9 +295,14 @@ plot_density
 
 ```
 
-Suggesting count model over binomial model, after rethinking: The issue is that we're not tracking 100 independent seed outcomes through time. We're repeatedly counting the same population of established shoots. A binomial model treats each sampling date as a new set of 100 seed fates, which isn't what the data represent. The response variable is really shoot abundance, so a count model makes more sense.
+Suggesting count model over binomial model, after rethinking: The issue
+is that we're not tracking 100 independent seed outcomes through time.
+We're repeatedly counting the same population of established shoots. A
+binomial model treats each sampling date as a new set of 100 seed fates,
+which isn't what the data represent. The response variable is really
+shoot abundance, so a count model makes more sense.
 
-```{r check data for model}
+```{r check-data for model}
 # use last data point (this is currently in April)
 field_end <- field_data %>% 
   dplyr::filter(days == max(field_data$days))
@@ -304,7 +317,7 @@ var(field_end$shoot_count) # var >>> mean so leaning negative binomial
 
 ```
 
-```{r fit nb model}
+```{r fit-nb-model}
 # Negative binomial model
 m_nb <- glmmTMB(shoot_count ~ system * planting_type + (1|tank),
                 family = nbinom2,
@@ -324,11 +337,7 @@ emmeans(m_nb, ~ system)
 emmeans(m_nb, ~ planting_type)
 emmeans(m_nb, ~ system * planting_type)
 
-```
 
-No interaction so let's test and compare simple additive model:
-
-```{r}
 m_nb_add <- glmmTMB(shoot_count ~ system + planting_type + (1|tank),
                     family = nbinom2,
                     data = field_end)
@@ -337,13 +346,8 @@ AIC(m_nb, m_nb_add)
 anova(m_nb_add, m_nb)
 
 # No evidence for interaction - drop it and lets interpret the additive model instead. 
-
-
 summary(m_nb_add)
 
-```
-
-```{r}
 # Estimated means (shoots per plot)
 emm_sys   <- emmeans(m_nb_add, ~ system, type = "response")
 emm_plant <- emmeans(m_nb_add, ~ planting_type, type = "response")
@@ -361,14 +365,68 @@ sys_df <- as.data.frame(emm_sys)
 
 100 * diff(plant_df$response) / plant_df$response[plant_df$planting_type == "dispersed"]
 100 * diff(sys_df$response) / sys_df$response[sys_df$system == "closed"]
+```
 
+Repeated measures models
+
+```{r fit-density-time}
+
+# Interaction
+m_count <- glmmTMB(shoot_count ~ system * planting_type + factor(date) + (1 | tank/plot),
+                       family = nbinom2,
+                       data = field_data)
+
+summary(m_count)
+
+m_count_res <- simulateResiduals(m_count)
+plot(m_count_res)
+
+# Get fixed effects
+m_count_tests <- car::Anova(m_count, type = 2) %>% as.data.frame()
+
+# Get percent difference for clumped vs dispersed
+emmeans(m_count, ~ planting_type, type = "response")
+confint(pairs(emmeans(m_count, ~ planting_type), type = "response"))
+
+# With days since planting instead
+m_count2 <- glmmTMB(shoot_count ~ system * planting_type  days + (1/tank/plot),
+                    family = nbinom2,
+                    data = field_data)
+
+summary(m_count2)
+plot(simulateResiduals(m_count2))
+eff <- effects::allEffects(m_count2)
+plot(eff, multiline = T, confint = list(style = 'auto'))
+```
+
+```{r height-time}
+
+# Interaction 
+m_height <- lmer(mean_height_cm ~ system * planting_type + factor(date) + (1|tank/plot),
+                    data = field_data)
+
+m_height_res <- simulateResiduals(m_height)
+plot(m_height_res)
+
+summary(m_height)
+
+# Get fixed effects
+anova(m_height, type = 2)
 
 ```
 
+```{r height-end}
+m_height2 <- lmer(mean_height_cm ~ system * planting_type + (1|tank), data = field_end)
 
+plot(simulateResiduals(m_height2))
+
+summary(m_height2)
+
+anova(m_height2)
+
+```
 
 Ignored everything below since said it was old - CL
-
 
 ```{r old data - obsolete but keeping for now}
 
@@ -708,4 +766,5 @@ ammonia_fig # check plot
 ggsave("ammonia.png", plot = ammonia_fig, path = here::here("figures")) # save plot to figures folder
 ```
 
-The `echo: false` option disables the printing of code (only output is displayed).
+The `echo: false` option disables the printing of code (only output is
+displayed).

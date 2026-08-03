@@ -25,6 +25,7 @@ library(conflicted)
 library(tidyverse)
 library(readxl) # reads in excel sheets
 library(glmmTMB)
+library(emmeans)
 library(DHARMa)
 
 # read in data sheets
@@ -175,7 +176,7 @@ viability_box <- ggplot(seed_viability, aes(system_label, viable, fill=system_la
   stat_summary(fun.y = mean, geom = "point", size = 1, show.legend = F) +
   labs(
     x = NULL,
-    y = "Seed viability percentage",
+    y = "Seed viability (%)",
     color = NULL, fill = NULL) + 
   theme_minimal()
 
@@ -197,7 +198,8 @@ ggsave(file.path("figures", "final", "viability_dot.png"), width = 4, height = 4
 
 ```
 
-```{r viability-stats}
+
+```{r viability stats}
 
 # only 6 observations so will estimate effect sizes 
 seed_viability$prop_viable <- seed_viability$viable/100
@@ -323,7 +325,6 @@ m_nb <- glmmTMB(shoot_count ~ system * planting_type + (1|tank),
                 family = nbinom2,
                 data = field_end)
 
-
 res_nb <- simulateResiduals(m_nb)
 plot(res_nb)
 
@@ -417,6 +418,7 @@ anova(m_height, type = 2)
 
 ```{r height-end}
 m_height2 <- lmer(mean_height_cm ~ system * planting_type + (1|tank), data = field_end)
+
 
 plot(simulateResiduals(m_height2))
 

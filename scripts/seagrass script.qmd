@@ -7,14 +7,11 @@ author: Christy Cutshaw
 
 ## Quarto
 
-Quarto enables you to weave together content and executable code into a
-finished document. To learn more about Quarto see <https://quarto.org>.
+Quarto enables you to weave together content and executable code into a finished document. To learn more about Quarto see <https://quarto.org>.
 
 ## Running Code
 
-When you click the **Render** button a document will be generated that
-includes both content and the output of embedded code. You can embed
-code like this:
+When you click the **Render** button a document will be generated that includes both content and the output of embedded code. You can embed code like this:
 
 ```{r package and library loading, and reading in data include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
@@ -23,10 +20,15 @@ knitr::opts_chunk$set(echo = TRUE)
 library(here) # finds files easily with rproj
 library(conflicted) 
 library(tidyverse)
-library(readxl) # reads in excel sheets
+library(ggplot2)
+library(ggbreak)
 library(glmmTMB)
+library(lmerTest)
 library(emmeans)
 library(DHARMa)
+library(readxl)
+library(patchwork)
+library(cowplot)
 
 # read in data sheets
 lab_wq <- read.csv(here::here("data", "raw", "lab_water_quality.csv"))
@@ -51,6 +53,9 @@ lab_wq <- lab_wq %>%
  # create column with tank type and number together based on the tanks in lab 8 (refering to the wq tank_number)
 plot_layout$tank <-paste0(ifelse(plot_layout$system == "closed", "C", "B"), plot_layout$tank_number)
 
+# turn plot column from integer to number format: match field_data plot format
+plot_layout$plot <- as.numeric(plot_layout$plot)
+
 field_data <- field_data %>% 
   left_join(plot_layout, by = "plot") %>%  # merge field data and plot layout into one file
   mutate(date = as.Date(field_data$date, format = "%m/%d/%Y")) %>%  # reformat date from char to date format
@@ -66,11 +71,6 @@ field_data <- field_data %>%
          plot = as.factor(plot),
          mean_height_cm = rowMeans(pick(shoot1_cm:shoot5_cm), na.rm = TRUE),
          mean_height_cm = ifelse(is.nan(mean_height_cm), NA, mean_height_cm))  
- 
-
-# color scheme and shapes for plots
-system_colors   <- c("closed" = "#08306B", "flow through" = "#9ECAE6")
-planting_shapes <- c("clumped" = 16, "dispersed" = 17)  # 16 = circle, 17 = triangle
 
 ```
 
@@ -91,55 +91,11 @@ wq_long <- lab_wq1 %>%
   ) %>%
   drop_na 
 
-# summarise mean and SE by date × system × parameter 
-wq_summary <- wq_long %>%
-  group_by(date, system, parameter) %>%
-  summarise(
-    n    = sum(!is.na(value)),
-    mean = mean(value, na.rm = TRUE),
-    sd   = sd(value,   na.rm = TRUE),
-    se   = sd / sqrt(n),
-    .groups = "drop"
-  ) %>%
-  mutate(across(c(mean, sd, se), ~ round(.x, 2))) %>% # round for readability
-  mutate_all(~ifelse(is.nan(.), NA, .)) %>% 
-  mutate(date = as.Date(date, format = "%m/%d/%Y"), # reformat as date
-         system = factor(system, levels = c("closed", "flow through")),
-         parameter = factor(parameter, 
-                            levels = c("ammonia_ppm", "nitrate_ppm", "nitrite_ppm", 
-                                       "ph", "salinity_psu", "temperature_c"))) %>% 
-  # Reformat for labels
-  mutate(system = str_to_sentence(system)) %>% 
-  mutate(parameter = str_to_sentence(parameter) %>% 
-           str_replace_all("_", " ") %>% 
-           str_replace_all("ppm", "(ppm)") %>% 
-           str_replace_all("Ph", "pH") %>% 
-           str_replace_all("psu", "(psu)") %>% 
-           str_replace_all(" c", " (C)"))
+date_min <- floor_date(min(wq_long$date, na.rm = TRUE), "month")
+date_max <- ceiling_date(max(wq_long$date, na.rm = TRUE), "month")
 
-all_wq <- ggplot(wq_summary, 
-                 aes(x = date, y = mean, color = system, group = system)) +
-  geom_line() +
-  geom_point() +
-  geom_errorbar(aes(ymin = mean - se, ymax = mean + se), width = 0.15) +
-  facet_wrap(~ parameter, scales = "free_y") +
-  theme_bw() +
-  labs(
-    x = NULL, 
-    y = "WQ Parameter Values",
-    color = "Tank system"
-  ) +
-  theme(
-    axis.text.x = element_text(angle = 45, hjust = 1),
-    legend.position = "top"
-  )
-
-all_wq
-
-ggsave("all_wq.png", plot = all_wq, path = here::here("figures")) # save plot to figures folder
-
-# Alternate plot
-ggplot(wq_long %>% 
+#compilation plots
+wq_plots <- ggplot(wq_long %>% 
          mutate(system = str_to_sentence(system)) %>% 
          mutate(parameter = str_to_sentence(parameter) %>% 
                   str_replace_all("_", " ") %>% 
@@ -150,12 +106,43 @@ ggplot(wq_long %>%
   geom_smooth(aes(x = date, y = value, color = system, fill = system, group = system)) +
   facet_wrap(~parameter, scales = "free_y") +
   labs(x = NULL, y = NULL, color = "Tank system", fill = "Tank system") +
-  theme_minimal() 
+  scale_x_date(
+    breaks = seq(date_min, date_max, by = "1 month"),
+    limits = c(date_min, date_max),
+    date_labels = "%b"
+  ) +
+  scale_color_brewer(palette = "Paired") +
+  scale_fill_brewer(palette = "Paired") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+wq_plots
+
+#compilation plots
+wq_plots1 <- ggplot(wq_long %>% 
+                     mutate(system = str_to_sentence(system)) %>% 
+                     mutate(parameter = str_to_sentence(parameter) %>% 
+                              str_replace_all("_", " ") %>% 
+                              str_replace_all("ppm", "(ppm)") %>% 
+                              str_replace_all("Ph", "pH") %>% 
+                              str_replace_all("psu", "(psu)") %>% 
+                              str_replace_all(" c", " (°C)"))) + 
+  geom_line(aes(x = date, y = value, color = system, group = system)) +
+  facet_wrap(~parameter, scales = "free_y") +
+  labs(x = NULL, y = NULL, color = "Tank system", fill = "Tank system") +
+  scale_color_brewer(palette = "Paired") +
+  scale_fill_brewer(palette = "Paired") +
+  theme_minimal()
+
+wq_plots1
+
+ggsave("all_wq1.jpg", plot = wq_plots, path = here::here("figures/final"), width = 180, height = 120, units = "mm", dpi = 300) # save plot to figures folder
 
 ```
 
 ```{r viability-boxplot}
 
+# add in seed viability data
 seed_viability <- data.frame(
   system_type = c("flow_through", "flow_through", "flow_through", "closed", "closed", "closed"),
   viable   = c(93, 88, 84, 91, 87, 90),
@@ -168,36 +155,27 @@ seed_viability <- seed_viability %>%
          prop_viable = viable/100, 
          system_label = if_else(system_type == "flow_through", "Flow through", "Closed"))
 
-viability_box <- ggplot(seed_viability, aes(system_label, viable, fill=system_label)) +
-  stat_boxplot(geom = "errorbar", width = 0.15, show.legend = F) +
-  geom_boxplot(show.legend = F) +
-  scale_fill_brewer(palette = "forestgreen") +
-  scale_y_continuous(limits = c(0,100), expand = c(0,0)) + 
-  stat_summary(fun.y = mean, geom = "point", size = 1, show.legend = F) +
-  labs(
-    x = NULL,
-    y = "Seed viability (%)",
-    color = NULL, fill = NULL) + 
-  theme_minimal()
-
-viability_box
-ggsave(file.path("figures", "final", "viability_box.png"), plot = viability_box, width = 4, height = 4)
-
-# since you have only 3 points for each, a boxplot actually probably isnt the best -
-# could use dotplot instead:
-
-ggplot(seed_viability,
+# plot viability graph
+viability_plot <- ggplot(seed_viability,
        aes(system_label, viable, fill = system_label)) +
-  geom_jitter(width = 0.05, size = 3, show.legend = F) +
+  geom_point(shape = 16, size = 3, show.legend = F) +
   stat_summary(fun = mean, geom = "point",
-               shape = 23, size = 4, fill = "white", show.legend = F) +
-  scale_y_continuous(limits = c(0, 100), expand = c(0,0)) +
-  labs(x = NULL, y = "Seed viability (%)") + theme_classic()
+               shape = 5, size = 3, show.legend = F) +
+  scale_y_continuous(limits = c(0, 100), breaks = seq(0, 100, by = 5)) +
+  scale_y_break(c(5, 80), scales = 8) + # create break so figure starts at 0%
+  labs(x = NULL, y = "Seed viability (%)") + theme_classic() +
+  theme(
+    axis.text.x = element_text(size = 10),
+    axis.text.y.right = element_blank(),
+    axis.ticks.y.right = element_blank(),
+    axis.line.y.right = element_blank(),
+    axis.title.y.right = element_blank())
 
-ggsave(file.path("figures", "final", "viability_dot.png"), width = 4, height = 4)
+viability_plot 
+
+ggsave("viability_dot.jpg", plot = viability_plot, path = here::here("figures/final"), width = 85, height = 120, units = "mm", dpi = 300) # save plot to figures folder
 
 ```
-
 
 ```{r viability stats}
 
@@ -241,28 +219,59 @@ height_summary <- field_data %>%
   mutate(system = str_to_sentence(system),
          planting = str_to_sentence(planting))
 
-# plot shoot growth by closed vs open panels
-height_plot <- ggplot(height_summary, aes(x = date, y = avg_shoot_cm, color = planting)) +
-  geom_line() +
-  geom_point() +
+# plot shoot growth throughout monitoring period by closed vs open panels
+height_plot <- ggplot(height_summary, aes(x = date, y = avg_shoot_cm, color = planting, shape = planting, linetype = planting)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
   geom_errorbar(aes(ymin = avg_shoot_cm - se_shoot_cm, ymax = avg_shoot_cm + se_shoot_cm), width = 2) +
-  scale_y_continuous(limits = c(0, 12), expand = c(0,0))+
+  scale_y_continuous(limits = c(0, 12), expand = c(0,0)) +
+  scale_x_date(date_breaks = "1 months", date_labels = "%b\n%Y") +
   facet_wrap(~system) +
   labs(
     x = NULL,
-    y = "Average shoot height (cm)",
-    color = NULL
+    y = NULL,
+    color = NULL,
+    shape = NULL,
+    linetype = NULL
   ) +
-  theme_minimal()
+    scale_color_manual(values = c("#5D69B1", "#E58606")) +
+  theme_minimal() +
+  theme(axis.title.y = element_text(size = 9))
 
 height_plot
-height_plot <- ggsave("height_plot.png", plot = height_plot, path = here::here("figures/final"))
+# plot final sampling date mean heights by system type and planting configuration
+end_height <- ggplot(data = dplyr::filter(height_summary, date == "2026-04-17"), aes(x = system, y = avg_shoot_cm, fill = planting, color = planting)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_errorbar(aes(ymin = avg_shoot_cm - se_shoot_cm, ymax = avg_shoot_cm + se_shoot_cm), width = 0.1, position = position_dodge(width = 0.8), color = "black") +
+  scale_color_manual(values = c("#5D69B1", "#E58606")) +
+  scale_fill_manual(values = c("#5D69B1", "#E58606")) +
+  theme_minimal() +
+  labs(
+    x = NULL,
+    y = NULL,
+    color = NULL,
+    fill = NULL
+  ) +
+  theme(axis.title.y = element_text(size = 9))
 
+end_height
+
+# combine two plots into one for manuscript figure
+composite_height <- (height_plot + ggtitle("A")) / (end_height + ggtitle("B")) + plot_layout(guides = 'collect', heights = c(3, 2))
+
+composite_height
+
+final_height <- ggdraw(composite_height) + 
+  draw_label(expression(paste("Average shoot height (cm)")), x = 0.01, y = 0.5, angle = 90, vjust = 0.5, size = 9)
+
+final_height
+
+ggsave("composite_height2.jpg", plot = final_height, path = here::here("figures/final"), width = 180, height = 120, units = "mm", dpi = 300)
 ```
 
-```{r density-plot}
+```{r density-plot by 0.25m2}
 
-field_data$density <- field_data$shoot_count/0.0625 # find shoot density of each plot 
+field_data$density <- field_data$shoot_count*4 # find shoot density of each plot 
 
 # summarize density over time and treatment
 density_summary <- field_data %>%
@@ -278,31 +287,124 @@ density_summary <- field_data %>%
   mutate(system = str_to_sentence(system),
          planting = str_to_sentence(planting))
 
-plot_density <- ggplot(density_summary, aes(x = date, y = mean_density, color = planting)) +
-  geom_line() +
+plot_density <- ggplot(density_summary, aes(x = date, y = mean_density, color = planting, shape = planting, linetype = planting)) +
+  geom_line(linewidth = 0.8) +
   geom_point() +
-  geom_errorbar(aes(ymin = mean_density - se_shoot_cm, ymax = mean_density + se_shoot_cm), width = 2) +
+  geom_errorbar(aes(ymin = mean_density - se_shoot_cm, ymax = mean_density + se_shoot_cm), width = 2, linetype = "solid") +
   facet_wrap(~system) +
-  scale_y_continuous(limits = c(0, 275), expand = c(0,0)) +
+  scale_color_manual(values = c("#5D69B1", "#E58606")) +
+  theme_minimal() +
+  scale_y_continuous(limits = c(0, 70), expand = c(0,0)) +
   labs(
     x = NULL,
-    y = "Average shoot density (shoots per m2)",
-    color = NULL
+    y = NULL,
+    color = NULL,
+    shape = NULL,
+    linetype = NULL
   ) +
-  theme_minimal()
+  theme(axis.title.y = element_text(size = 9))
 
+end_density <- ggplot(data = dplyr::filter(density_summary, date == "2026-04-17"), aes(x = system, y = mean_density, fill = planting, color = planting)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_errorbar(aes(ymin = mean_density - se_shoot_cm, ymax = mean_density + se_shoot_cm), width = 0.1, position = position_dodge(width = 0.8), color = "black") +
+  scale_color_manual(values = c("#5D69B1", "#E58606")) +
+  scale_fill_manual(values = c("#5D69B1", "#E58606")) +
+  theme_minimal() +
+  labs(
+    x = NULL,
+    y = NULL,
+    color = NULL,
+    fill = NULL
+  ) +
+  theme(axis.title.y = element_text(size = 9))
 
-plot_density 
-# ggsave("plot_density.png", plot = density_plot2, path = here::here("figures/final"))
+plot_density
+end_density
+# combine two plots into one for manuscript figure
+composite_density <- (plot_density + ggtitle("A")) / (end_density + ggtitle("B")) +
+  plot_layout(guides = 'collect', heights = c(3, 2))
+
+composite_density
+
+# Draw the y title over the composite object
+final_density <- ggdraw(composite_density) + 
+  draw_label(expression(paste("Average shoot density (shoots per 0.25m"^2,")")), x = 0.01, y = 0.5, angle = 90, vjust = 0.5, size = 9)
+
+final_density
+
+ggsave("composite_density.jpg", plot = final_density, path = here::here("figures/final"), width = 180, height = 120, units = "mm", dpi = 300)
 
 ```
 
-Suggesting count model over binomial model, after rethinking: The issue
-is that we're not tracking 100 independent seed outcomes through time.
-We're repeatedly counting the same population of established shoots. A
-binomial model treats each sampling date as a new set of 100 seed fates,
-which isn't what the data represent. The response variable is really
-shoot abundance, so a count model makes more sense.
+```{r density-plot by 0.25 x 0.25}
+
+# summarize density over time and treatment
+density_summary1 <- field_data %>%
+  group_by(date, system_planting) %>%
+  summarise(
+    mean_density = mean(shoot_count, na.rm = TRUE),
+    sd_shoot_cm  = sd(shoot_count, na.rm = TRUE),
+    se_shoot_cm  = sd(shoot_count) / sqrt(n()),
+    n = n(),
+    .groups = "drop"
+  ) %>%
+  separate(system_planting, into = c("system", "planting"), sep = "_") %>%  # separate system_planting type into two distinct columns
+  mutate(system = str_to_sentence(system),
+         planting = str_to_sentence(planting))
+
+plot_density <- ggplot(density_summary1, aes(x = date, y = mean_density, color = planting, shape = planting, linetype = planting)) +
+  geom_line(linewidth = 0.8) +
+  geom_point() +
+  geom_errorbar(aes(ymin = mean_density - se_shoot_cm, ymax = mean_density + se_shoot_cm), width = 2, linetype = "solid") +
+  facet_wrap(~system) +
+  scale_color_manual(values = c("#5D69B1", "#E58606")) +
+  theme_minimal() +
+  scale_y_continuous(limits = c(0, 20), expand = c(0,0)) +
+  scale_x_date(date_breaks = "1 months", date_labels = "%b\n%Y") +
+  labs(
+    x = NULL,
+    y = NULL,
+    color = NULL,
+    shape = NULL,
+    linetype = NULL
+  ) +
+  theme(axis.title.y = element_text(size = 9))
+
+plot_density 
+
+end_density <- ggplot(data = dplyr::filter(density_summary, date == "2026-04-17"), aes(x = system, y = mean_density, fill = planting, color = planting)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_errorbar(aes(ymin = mean_density - se_shoot_cm, ymax = mean_density + se_shoot_cm), width = 0.1, position = position_dodge(width = 0.8), color = "black") +
+  scale_color_manual(values = c("#5D69B1", "#E58606")) +
+  scale_fill_manual(values = c("#5D69B1", "#E58606")) +
+  theme_minimal() +
+  labs(
+    x = NULL,
+    y = NULL,
+    color = NULL,
+    fill = NULL
+  ) +
+  theme(axis.title.y = element_text(size = 9))
+
+plot_density
+end_density
+# combine two plots into one for manuscript figure
+composite_density <- (plot_density + ggtitle("A")) / (end_density + ggtitle("B")) +
+  plot_layout(guides = 'collect', heights = c(3, 2))
+
+composite_density
+
+# Draw the y title over the composite object
+final_density <- ggdraw(composite_density) + 
+  draw_label(expression(paste("Average shoot density (shoots per 0.0625m"^2,")")), x = 0.01, y = 0.5, angle = 90, vjust = 0.5, size = 9)
+
+final_density
+
+ggsave("composite_density2.jpg", plot = final_density, path = here::here("figures/final"), width = 180, height = 120, units = "mm", dpi = 300)
+
+```
+
+Suggesting count model over binomial model, after rethinking: The issue is that we're not tracking 100 independent seed outcomes through time. We're repeatedly counting the same population of established shoots. A binomial model treats each sampling date as a new set of 100 seed fates, which isn't what the data represent. The response variable is really shoot abundance, so a count model makes more sense.
 
 ```{r check-data for model}
 # use last data point (this is currently in April)
@@ -390,24 +492,27 @@ emmeans(m_count, ~ planting_type, type = "response")
 confint(pairs(emmeans(m_count, ~ planting_type), type = "response"))
 
 # With days since planting instead
-m_count2 <- glmmTMB(shoot_count ~ system * planting_type  days + (1/tank/plot),
+m_count1 <- glmmTMB(shoot_count ~ system * planting_type + days + (1/tank/plot),
                     family = nbinom2,
                     data = field_data)
 
-summary(m_count2)
-plot(simulateResiduals(m_count2))
-eff <- effects::allEffects(m_count2)
+summary(m_count1)
+plot(simulateResiduals(m_count1))
+eff <- effects::allEffects(m_count1)
 plot(eff, multiline = T, confint = list(style = 'auto'))
 ```
 
 ```{r height-time}
 
 # Interaction 
-m_height <- lmer(mean_height_cm ~ system * planting_type + factor(date) + (1|tank/plot),
+m_height <- lmerTest::lmer(mean_height_cm ~ system * planting_type + factor(date) + (1|tank/plot),
                     data = field_data)
 
 m_height_res <- simulateResiduals(m_height)
 plot(m_height_res)
+
+#get fixed effects
+m_height_tests <- car::Anova(m_height, type = 2) %>% as.data.frame()
 
 summary(m_height)
 
@@ -417,356 +522,20 @@ anova(m_height, type = 2)
 ```
 
 ```{r height-end}
-m_height2 <- lmer(mean_height_cm ~ system * planting_type + (1|tank), data = field_end)
+m_height2 <- lmerTest::lmer(mean_height_cm ~ system * planting_type + (1|tank), data = field_end)
 
 
 plot(simulateResiduals(m_height2))
 
 summary(m_height2)
 
+emmeans(m_height2, pairwise ~ system | planting_type)
+emmeans(m_height2, pairwise ~ system, type = "response")
+confint(pairs(emmeans(m_height2, ~ system), type = "response"))
+
 anova(m_height2)
+anova(m_height2, type = 2)
 
 ```
 
-Ignored everything below since said it was old - CL
-
-```{r old data - obsolete but keeping for now}
-
-density_plot1 <- ggplot(density_summary, aes(x = date, y = mean_density, color = system)) +
-  geom_line() +
-  geom_point() +
-  geom_errorbar(aes(ymin = mean_density - se_shoot_cm, ymax = mean_density + se_shoot_cm), width = 2) +
-  facet_wrap(~planting) +
-  labs(
-    x = "Date",
-    y = "average shoot density 1m2",
-    color = "Plot Type"
-  ) +
-  theme_minimal()
-
-density_plot1
-density_plot1 <- ggsave("density_plot1.png", plot = density_plot1, path = here::here("figures"))
-
-
-# plot shoot growth by clumped vs dispersed panels
-growth_plot2 <- ggplot(height_summary, aes(x = date, y = avg_shoot_cm, color = system)) +
-  geom_line() +
-  geom_point() +
-  geom_errorbar(aes(ymin = avg_shoot_cm - se_shoot_cm, ymax = avg_shoot_cm + se_shoot_cm), width = 2) +
-  facet_wrap(~planting) +
-  labs(
-    x = "Date",
-    y = "average shoot height (cm)",
-    color = "Plot Type"
-  ) +
-  theme_minimal()
-
-growth_plot2
-growth_plot2 <- ggsave("growth_plot2.png", plot = growth_plot2, path = here::here("figures"))
-
-
-ggplot(height_summary, aes(x = date, y = avg_shoot_cm, color = planting, linetype = system)) +
-  geom_line() +
-  geom_point() +
-  geom_errorbar(aes(ymin = avg_shoot_cm - se_shoot_cm, ymax = avg_shoot_cm + se_shoot_cm), width = 2) +
-  labs(
-    x = "Date",
-    y = "average shoot height (cm)",
-    color = "Plot Type"
-  ) +
-  theme_minimal()
-
-viability_box_se <- ggplot(seed_viability, aes(system_type, viable, fill=system_type)) + 
-  stat_boxplot(geom = "errorbar", width = 0.15) +
-  geom_boxplot(aes(system_type, viable)) +
-  stat_summary(fun.y=mean, geom="point", size=2) + 
-  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.3) + 
-  scale_fill_brewer(palette = "forestgreen") +
-  labs(
-    x = "System Type",
-    y = "Viability Percentage"
-  )
-
-viability_box_se
-viability_box_se <- ggsave("viability_box_se.png", plot = viability_box_se, path = here::here("figures"))
-
-#################################################################
-# summarize total germination count and average count by date and system_planting type
-planting_summary <- field_data %>%
-  group_by(date, system, planting_type) %>%
-  summarise(count = sum(shoot_count), .groups = "drop", average = round(mean(shoot_count, na.rm = TRUE),1))
-
-# plot germination summary
-planting_count_plot <- ggplot(planting_summary, aes(x = date, y = count, color = planting_type)) +
-  geom_line() +
-  geom_point() +
-  facet_grid(cols = vars(system)) +
-  labs(
-    x = "Date",
-    y = "Count",
-    color = "Planting Type"
-  ) +
-  theme_minimal()
-
-planting_count_plot
-planting_count_plot <- ggsave("planting_count_plot.png", plot = planting_count_plot, path = here::here("figures"))
-  
-  # plot germination summary
-shoot_planting_fig <- ggplot(planting_summary, aes(x = date, y = average, color = planting_type)) +
-  geom_line() +
-  geom_point() +
-  labs(
-    x = "Date",
-    y = "Average Shoot Count per Planting Type",
-    color = "System Type"
-  ) +
-  theme_minimal()
-
-shoot_planting_fig <- ggplot(planting_summary, aes(x = date, y = average, color = planting_type)) +
-  geom_line() +
-  geom_point() +
-  facet_grid(cols = vars(system)) +
-  labs(
-    x = "Date",
-    y = "Count",
-    color = "Planting Type"
-  ) +
-  theme_minimal()
-
-shoot_planting_fig
-ggsave("shoot_planting_plot.png", plot = shoot_planting_fig, path = here::here("figures"))
-
-
-#################################################################
-# summarize total germination count and average count by date and system_planting type
-system_summary <- field_data %>%
-  group_by(date, system) %>%
-  summarise(count = sum(shoot_count), .groups = "drop", average = round(mean(shoot_count, na.rm = TRUE),1))
-
-# plot germination summary
-system_count_plot <- ggplot(system_summary, aes(x = date, y = count, color = system)) +
-  geom_line() +
-  geom_point() +
-  labs(
-    x = "Date",
-    y = "Count",
-    color = "System Type"
-  ) +
-  theme_minimal()
-
-system_count_plot
-system_count_plot <- ggsave("system_count_plot.png", plot = system_count_plot, path = here::here("figures"))
-  
-  # plot germination summary
-shoot_system_fig <- ggplot(system_summary, aes(x = date, y = average, color = system)) +
-  geom_line() +
-  geom_point() +
-  labs(
-    x = "Date",
-    y = "Average Shoot Count per System Type",
-    color = "System Type"
-  ) +
-  theme_minimal()
-
-shoot_system_fig
-ggsave("shoot_system_fig.png", plot = shoot_system_fig, path = here::here("figures"))
-#################################################################
-# average shoot height summary
-system_height_summary <- field_data %>%
-  group_by(date, system) %>%
-  summarize(shoot_height = mean(c(shoot1_cm, shoot2_cm, shoot3_cm, shoot4_cm, shoot5_cm), na.rm = TRUE))
-
-# plot germination summary
-system_shoot_height <- ggplot(system_height_summary, aes(x = date, y = shoot_height, color = system)) +
-  geom_line() +
-  geom_point() +
-  labs(
-    x = "Date",
-    y = "Shoot Height (cm)",
-    color = "System Type"
-  ) +
-  theme_minimal()
-
-system_shoot_height
-ggsave("system_shoot_height.png", plot = system_shoot_height, path = here::here("figures"))
-
-
-#################################################################
-# average shoot height summary
-planting_height_summary <- field_data %>%
-  group_by(date, system, planting_type) %>%
-  summarize(shoot_height = mean(c(shoot1_cm, shoot2_cm, shoot3_cm, shoot4_cm, shoot5_cm), na.rm = TRUE))
-
-# plot germination summary
-planting_shoot_height <- ggplot(planting_height_summary, aes(x = date, y = shoot_height, color = planting_type)) +
-  geom_line() +
-  geom_point() +
-  facet_grid(cols = vars(system)) +
-  labs(
-    x = "Date",
-    y = "Shoot Height (cm)",
-    color = "Planting Type"
-  ) +
-  theme_minimal()
-
-planting_shoot_height
-ggsave("planting_shoot_height.png", plot = planting_shoot_height, path = here::here("figures"))
-
-
-
-# create figure of growth rate of plots through time - average shoot height for each time period and see if there is a difference between system type and/or planting type
-
-# seed density per plot
-write_csv(field_data, file = 'data/processed/field.data.csv')
-write.csv(field_data,file=here::here("data", "processed","field_data.csv"), row.names=FALSE)
-
-# --- Poisson model ---
-m_poisson <- glmer(
-  shoot_count ~ date + planting_type + system + (1 | tank),
-  data   = glmm_data,
-  family = poisson(link = "log")
-)
- 
-cat("=== Poisson GLMM summary ===\n")
-print(summary(m_poisson))
- 
-cat("\n=== Type II Wald chi-square tests (Poisson) ===\n")
-print(Anova(m_poisson, type = "II"))
- 
-# Check for overdispersion (ratio >> 1.5 suggests overdispersion)
-overdisp_ratio <- sum(residuals(m_poisson, type = "pearson")^2) / df.residual(m_poisson)
-cat("\nOverdispersion ratio:", round(overdisp_ratio, 3), "\n")
-cat("(ratio > 1.5 suggests switching to negative binomial)\n\n")
- 
-# --- Negative binomial model (robust to overdispersion) ---
-m_nb <- glmmTMB(
-  shoot_count ~ date + planting_type + system + (1 | tank),
-  data   = glmm_data,
-  family = nbinom2(link = "log")
-)
- 
-cat("=== Negative Binomial GLMM summary ===\n")
-print(summary(m_nb))
- 
-cat("\n=== Type II Wald chi-square tests (Neg. Binomial) ===\n")
-print(Anova(m_nb, type = "II"))
- 
-# --- AIC comparison ---
-cat("\nAIC comparison:\n")
-cat("  Poisson        AIC:", round(AIC(m_poisson), 2), "\n")
-cat("  Neg. Binomial  AIC:", round(AIC(m_nb), 2), "\n")
-cat("  (lower AIC = better fit; prefer NB if overdispersion ratio > 1.5)\n\n")
-
-
-# create summary of germination of seagrass by date, system type, and tank number
-tank_summary <- field_data %>%
-  group_by(date, system, tank_number) %>%
-  summarise(count = sum(shoot_count), .groups = "drop", average = round(mean(shoot_count, na.rm = TRUE),1))
-
-tank_summary$tank_number <- factor(tank_summary$tank_number, levels = c("1", "2", "3"))
-tank_summary$system <- factor(tank_summary$system, levels = c("closed", "flow through"))
-
-tank_count <- ggplot(tank_summary, aes(x = date, y = count, color = tank_number)) +
-  geom_line() +
-  geom_point() +
-  facet_wrap(~ system) +
-  theme_minimal()
-
-ggsave("tank_count.png", plot = tank_count, path = here::here("figures"))
-
-################# individual graphs ################
-wq_summary1 <- wq_summary %>%
-  select(date, system, parameter, mean, se) %>%
-  pivot_wider(
-    names_from  = parameter,
-    values_from = c(mean, se),
-    names_glue  = "{parameter}_{.value}"
-  ) %>%
-  select(date, system,
-         sort(tidyselect::peek_vars())) # Reorder columns so each parameter's mean/se/n are together
-
-temp_fig <- ggplot(wq_summary1, aes(x=date, y=temperature_c_mean, color = system)) +
-  geom_line() + 
-  geom_point() +
-  geom_errorbar(aes(ymin = temperature_c_mean - temperature_c_se, ymax = temperature_c_mean + temperature_c_se)) +
-  annotate('rect', xmin = min(lab_wq$date), xmax = max(lab_wq$date), ymin = 21, ymax = 23, alpha = 0.2) + # add gray area to show preferred temperature range in closed tanks
-  labs (x = "Date",
-        y = "Water temperature (C)") +
-  theme(axis.text.x = element_text(angle = 60, hjust = 1)) +
-  scale_y_continuous(breaks = seq(18, 30, by = 2)) # manually set y axis breaks
-
-temp_fig # check plot
-ggsave("water_temp.png", plot = temp_fig, path = here::here("figures")) # save plot to figures folder
-
-sal_fig <- ggplot(wq_summary1, aes(x=date, y=salinity_psu_mean, color = system)) +
-  geom_line() + 
-  geom_point() +
-  geom_errorbar(aes(ymin = salinity_psu_mean - salinity_psu_se, ymax = salinity_psu_mean + salinity_psu_se)) +
-  annotate('rect', xmin = min(wq_summary1$date), xmax = max(wq_summary1$date), ymin = 32, ymax = 35, alpha = 0.2) + # add gray area to show preferred salinity range in closed tanks
-  labs (x = "Date",
-        y = "Salinity (psu)") +
-  theme(axis.text.x = element_text(angle = 60, hjust = 1))
-
-sal_fig # check plot
-ggsave("salinity.png", plot = sal_fig, path = here::here("figures")) # save plot to figures folder
-
-do_fig <- ggplot(wq_summary1, aes(x=date, y=`dissolved_oxygen_mg.l_mean`, color = system)) +
-  geom_line()  + 
-  geom_point() +
-  geom_errorbar(aes(ymin = dissolved_oxygen_mg.l_mean - dissolved_oxygen_mg.l_se, ymax = dissolved_oxygen_mg.l_mean + dissolved_oxygen_mg.l_se)) +
-  labs (x = "Date",
-        y = "DO mg/L") +
-  theme(axis.text.x = element_text(angle = 60, hjust = 1))
-
-do_fig # check plot
-ggsave("DO.png", plot = do_fig, path = here::here("figures")) # save plot to figures folder
-
-ph_fig <- ggplot(wq_summary1, aes(x=date, y=ph_mean, color = system)) +
-  geom_line()  + 
-  geom_point() +
-  geom_errorbar(aes(ymin = ph_mean - ph_se, ymax = ph_mean + ph_se)) +
-  labs (x = "Date",
-        y = "pH Level") +
-  theme(axis.text.x = element_text(angle = 60, hjust = 1))
-
-ph_fig # check plot
-ggsave("ph_level.png", plot = ph_fig, path = here::here("figures")) # save plot to figures folder
-
-nitrite_fig <- ggplot(wq_summary1, aes(x=date, y=nitrite_ppm_mean, color = system)) +
-  geom_line()  + 
-  geom_point() +
-  geom_errorbar(aes(ymin = nitrite_ppm_mean - nitrite_ppm_se, ymax = nitrite_ppm_mean + nitrite_ppm_se)) +
-  labs (x = "Date",
-        y = "Nitrite (ppm)") +
-  theme(axis.text.x = element_text(angle = 60, hjust = 1))
-
-nitrite_fig # check plot
-ggsave("nitrite.png", plot = nitrite_fig, path = here::here("figures")) # save plot to figures folder
-
-nitrate_fig <- ggplot(wq_summary1, aes(x=date, y=nitrate_ppm_mean, color = system)) +
-  geom_line()  + 
-  geom_point() +
-  geom_errorbar(aes(ymin = nitrate_ppm_mean - nitrate_ppm_se, ymax = nitrate_ppm_mean + nitrate_ppm_se)) +
-  annotate('rect', xmin = min(lab_wq$date), xmax = max(lab_wq$date), ymin = 5, ymax = 20, alpha = 0.2) + # aquarium forums say 10-20 good level for fish but should be lower for corals - nothing on seed or seagrass levels really so look more into this
-  labs (x = "Date",
-        y = "Nitrate (ppm)") +
-  theme(axis.text.x = element_text(angle = 60, hjust = 1))
-
-nitrate_fig # check plot
-ggsave("nitrate.png", plot = nitrate_fig, path = here::here("figures")) # save plot to figures folder
-
-ammonia_fig <- ggplot(wq_summary1, aes(x=date, y=ammonia_ppm_mean, color = system)) +
-  geom_line()  + 
-  geom_point() +
-  geom_errorbar(aes(ymin = ammonia_ppm_mean - ammonia_ppm_se, ymax = ammonia_ppm_mean + ammonia_ppm_se)) +
-  annotate('rect', xmin = min(lab_wq$date), xmax = max(lab_wq$date), ymin = 0, ymax = 0.25, alpha = 0.2) +
-  labs (x = "Date",
-        y = "Ammonia (ppm)") +
-  theme(axis.text.x = element_text(angle = 60, hjust = 1))
-
-ammonia_fig # check plot
-ggsave("ammonia.png", plot = ammonia_fig, path = here::here("figures")) # save plot to figures folder
-```
-
-The `echo: false` option disables the printing of code (only output is
-displayed).
+The `echo: false` option disables the printing of code (only output is displayed).
